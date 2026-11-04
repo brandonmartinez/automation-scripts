@@ -32,14 +32,21 @@ ensure_openai_key() {
         if [[ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]] && command -v security >/dev/null 2>&1 && [[ -n "$user_name" ]]; then
             if OP_SERVICE_ACCOUNT_TOKEN=$(security find-generic-password -w -a "$user_name" -s "op-service-token-openai-api" 2>/dev/null); then
                 export OP_SERVICE_ACCOUNT_TOKEN
+            else
+                unset OP_SERVICE_ACCOUNT_TOKEN
             fi
         fi
 
-        if OPENAI_API_KEY=$(op read "op://$key_name/credential" 2>/dev/null); then
-            export OPENAI_API_KEY
-            return 0
+        local service_token="${OP_SERVICE_ACCOUNT_TOKEN:-}"
+        if [[ -n "${service_token//[[:space:]]/}" ]]; then
+            if OPENAI_API_KEY=$(op read "op://$key_name/credential" 2>/dev/null) && [[ -n "$OPENAI_API_KEY" ]]; then
+                export OPENAI_API_KEY
+                return 0
+            fi
+            log_warn "Service-account op read failed; trying Keychain fallback for OPENAI_API_KEY"
+        else
+            log_warn "OP_SERVICE_ACCOUNT_TOKEN is unavailable from the environment or Keychain service op-service-token-openai-api; skipping interactive 1Password authentication and trying Keychain fallback for OPENAI_API_KEY"
         fi
-        log_warn "op read failed; trying Keychain fallback for OPENAI_API_KEY"
     else
         log_warn "op CLI not found; trying Keychain fallback for OPENAI_API_KEY"
     fi
@@ -63,7 +70,7 @@ AI_PROVIDER="${AI_PROVIDER:-openai}"
 # copilot-only run does not depend on OpenAI keys being present.
 if [[ "$AI_PROVIDER" != "copilot" ]]; then
     if ! ensure_openai_key; then
-        log_error "OPENAI_API_KEY is not set"
+        log_error "OPENAI_API_KEY is not set; configure OP_SERVICE_ACCOUNT_TOKEN in the caller's environment or Keychain service op-service-token-openai-api, or supply an API key through the environment or Keychain service openai-api-key. Interactive 1Password authentication is disabled."
         exit 1
     fi
 fi

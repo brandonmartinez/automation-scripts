@@ -610,6 +610,85 @@ print('offline-op-key')
             with self.assertRaisesRegex(runtime.AutomationError, "OPENAI_API_KEY is not set"):
                 ai.Client(log).credentials()
 
+    def test_credentials_never_use_interactive_1password(self):
+        self.fake("security", """
+if sys.argv[-1] == 'op-service-token-openai-api':
+ sys.stdout.write(os.environ.get('OFFLINE_SERVICE_TOKEN', ''))
+ sys.exit(int(os.environ.get('OFFLINE_TOKEN_STATUS', '0')))
+sys.stdout.write(os.environ.get('OFFLINE_FALLBACK_KEY', ''))
+sys.exit(int(os.environ.get('OFFLINE_KEY_STATUS', '0')))
+""")
+        self.fake("op", """
+assert os.environ.get('OP_SERVICE_ACCOUNT_TOKEN', '').strip()
+assert os.environ['OP_SERVICE_ACCOUNT_TOKEN'] == 'offline-service-token'
+print('offline-op-key')
+sys.exit(int(os.environ.get('OFFLINE_OP_STATUS', '0')))
+""")
+        cases = [
+            ("inherited token", {"OP_SERVICE_ACCOUNT_TOKEN": "offline-service-token"},
+             True, True, False),
+            ("Keychain token", {"OFFLINE_SERVICE_TOKEN": "offline-service-token"},
+             True, True, True),
+            ("missing token", {"OFFLINE_TOKEN_STATUS": "44"},
+             False, True, True),
+            ("empty token", {}, False, True, True),
+            ("blank token", {"OFFLINE_SERVICE_TOKEN": " \t\n"},
+             False, True, True),
+            ("failed token lookup with output",
+             {"OFFLINE_SERVICE_TOKEN": "offline-service-token", "OFFLINE_TOKEN_STATUS": "8"},
+             False, True, True),
+            ("failed service account",
+             {"OP_SERVICE_ACCOUNT_TOKEN": "offline-service-token", "OFFLINE_OP_STATUS": "7"},
+             True, True, False),
+            ("no credentials", {"OFFLINE_TOKEN_STATUS": "44", "OFFLINE_KEY_STATUS": "44",
+                                "OFFLINE_FALLBACK_KEY": ""},
+             False, False, True),
+        ]
+        base = dict(self.env)
+        base.pop("OPENAI_API_KEY")
+        trace = self.root / "trace.jsonl"
+        for backend in ("python", "shell"):
+            for name, environment, op_called, succeeds, token_lookup in cases:
+                with self.subTest(backend=backend, case=name):
+                    trace.unlink(missing_ok=True)
+                    self.env = base | {"OFFLINE_FALLBACK_KEY": "offline-fallback-key"} | environment
+                    if backend == "python":
+                        with self.isolated():
+                            log = logging.getLogger("offline-auth")
+                            if succeeds:
+                                key = ai.Client(log).credentials()
+                                self.assertEqual(
+                                    key, "offline-op-key" if op_called and
+                                    not environment.get("OFFLINE_OP_STATUS") else "offline-fallback-key",
+                                )
+                            else:
+                                with self.assertRaisesRegex(
+                                    runtime.AutomationError, "Interactive 1Password authentication is disabled",
+                                ):
+                                    ai.Client(log).credentials()
+                    else:
+                        result = subprocess.run(
+                            [self.zsh, "-f", "-u", "-c",
+                             'log_warn() { print -ru2 -- "$*"; }; '
+                             'log_error() { print -ru2 -- "$*"; }; '
+                             'source "$1"; PATH="$2"; unset OPENAI_API_KEY; '
+                             'ensure_openai_key',
+                             "offline-auth", str(ROOT / "ai/open-ai-functions.sh"), str(self.bin)],
+                            cwd=self.root, env=self.env | {
+                                "OPENAI_API_KEY": "offline-bootstrap", "LOGGING_INITIALIZED": "1",
+                            }, capture_output=True, text=True, timeout=30,
+                        )
+                        self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                        if not op_called:
+                            self.assertIn("skipping interactive 1Password", result.stderr)
+                    calls = json_stream(trace.read_text())
+                    self.assertEqual(any(c[0] == "op" for c in calls), op_called)
+                    self.assertEqual(
+                        any(c[0] == "security" and c[-1] == "op-service-token-openai-api"
+                            for c in calls),
+                        token_lookup,
+                    )
+
     def test_copilot_pdf_uses_preserved_provider_and_no_openai_credentials(self):
         self.pdf_setup()
         self.env.pop("OPENAI_API_KEY")

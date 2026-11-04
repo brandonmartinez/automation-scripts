@@ -77,14 +77,21 @@ class Client:
                               "-s", "op-service-token-openai-api"], check=False)
                 if result.returncode == 0 and result.stdout.strip():
                     environment["OP_SERVICE_ACCOUNT_TOKEN"] = result.stdout.rstrip("\n")
-            result = run(
-                ["op", "read", f"op://{os.environ.get('OP_KEY_NAME') or 'cli/openai-api'}/credential"],
-                env=environment, check=False,
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                self.key = result.stdout.rstrip("\n")
-                return self.key
-            self.log.warning("op read failed; trying Keychain fallback for OPENAI_API_KEY")
+            if environment.get("OP_SERVICE_ACCOUNT_TOKEN", "").strip():
+                result = run(
+                    ["op", "read", f"op://{os.environ.get('OP_KEY_NAME') or 'cli/openai-api'}/credential"],
+                    env=environment, check=False,
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    self.key = result.stdout.rstrip("\n")
+                    return self.key
+                self.log.warning("Service-account op read failed; trying Keychain fallback for OPENAI_API_KEY")
+            else:
+                self.log.warning(
+                    "OP_SERVICE_ACCOUNT_TOKEN is unavailable from the environment or Keychain "
+                    "service op-service-token-openai-api; skipping interactive 1Password "
+                    "authentication and trying Keychain fallback for OPENAI_API_KEY"
+                )
         else:
             self.log.warning("op CLI not found; trying Keychain fallback for OPENAI_API_KEY")
         if optional_tool("security") and user:
@@ -93,7 +100,12 @@ class Client:
             if result.returncode == 0 and result.stdout.strip():
                 self.key = result.stdout.rstrip("\n")
                 return self.key
-        raise AutomationError("OPENAI_API_KEY is not set; configure the existing 1Password/Keychain resolution or environment")
+        raise AutomationError(
+            "OPENAI_API_KEY is not set; configure OP_SERVICE_ACCOUNT_TOKEN in the caller's "
+            "environment or Keychain service op-service-token-openai-api, or supply an API "
+            "key through the environment or Keychain service openai-api-key. "
+            "Interactive 1Password authentication is disabled."
+        )
 
     def chat(self, payload: dict, *, provider: bool = False) -> str:
         if provider:

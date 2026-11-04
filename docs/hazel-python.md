@@ -43,12 +43,20 @@ headless flags, private working directory, two attempts, schema prompt, and
 configured MCP-server disable flags.
 
 Credentials resolve at inference time: `OPENAI_API_KEY`, then
-`op read op://<OP_KEY_NAME-or-cli/openai-api>/credential` (optionally loading
-`OP_SERVICE_ACCOUNT_TOKEN` from Keychain service `op-service-token-openai-api`),
+service-account `op read op://<OP_KEY_NAME-or-cli/openai-api>/credential` (requiring
+`OP_SERVICE_ACCOUNT_TOKEN` from the environment or Keychain service
+`op-service-token-openai-api`),
 then Keychain service `openai-api-key` for the current user. `OP_KEY_NAME` is an
 environment override, not a Keychain item. No `.env` file is read. The direct
 OpenAI guitar/video paths require OpenAI credentials even if `AI_PROVIDER` was
 accidentally set to `copilot`; paperwork Copilot calls do not require them.
+
+If the service token is unavailable or blank, the helpers warn and skip `op`
+instead of invoking personal-account authentication and prompting for Touch ID.
+Service-account failures also warn before trying the direct API-key fallback;
+if no credential source succeeds, the workflow fails with configuration guidance.
+This does not bypass macOS Keychain permissions: the service-token item must be
+readable by the execution context running Hazel, launchd, or the terminal.
 
 ## Usage and output contracts
 

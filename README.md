@@ -12,8 +12,8 @@ Other automation remains zsh. The third-party `media/photo-multicrop2.sh` script
 
 - `OPENAI_API_KEY` **required** for the OpenAI helper scripts (e.g., `ai/open-ai-functions.sh`).
 	- If set in your environment, it will be used directly.
-	- If not set, the scripts try 1Password via `op read op://<key-name>/credential` where `<key-name>` defaults to `cli/openai-api` (or `OP_KEY_NAME` if set). If `op` is missing or fails, they fall back to macOS Keychain entry `openai-api-key`.
-	- The `op` path can also use a service token from Keychain: store it under `op-service-token-openai-api` so `OP_SERVICE_ACCOUNT_TOKEN` can be loaded at runtime.
+	- If not set, the scripts try service-account 1Password access via `op read op://<key-name>/credential` where `<key-name>` defaults to `cli/openai-api` (or `OP_KEY_NAME` if set). If `op` is missing, fails, or has no service token, they fall back to macOS Keychain entry `openai-api-key`.
+	- The `op` path requires `OP_SERVICE_ACCOUNT_TOKEN` in the caller's environment or a service token stored in Keychain under `op-service-token-openai-api`. Without a nonblank token, the scripts log a warning and skip `op`; they never fall through to personal-account/Touch ID authentication. Keychain access remains subject to macOS item-access permissions.
 	- To store values in Keychain:
 		- Service token (for 1Password CLI):
 			```sh
