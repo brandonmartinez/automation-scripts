@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -320,9 +321,23 @@ def work(family: str) -> int:
                 except BaseException as exc:
                     queue.finish(row["row_id"], f"Interrupted: {type(exc).__name__}; inspect partial output before retry")
                     raise
+            if failures:
+                notify_failures(family, failures, log)
             return 1 if failures else 0
         finally:
             queue.close()
+
+
+def notify_failures(family: str, count: int, log: logging.Logger) -> None:
+    from .runtime import optional_tool, run
+    if not optional_tool("osascript"):
+        return
+    message = (f"{count} job(s) failed; inputs retained. Inspect with "
+               f"'hazel-python.py status {family}', then 'retry'.")
+    result = run(["osascript", "-e", "on run {m, t}", "-e", "display notification m with title t",
+                  "-e", "end", message, f"Hazel {family} failed"], check=False)
+    if result.returncode:
+        log.warning("Failure notification could not be shown (exit %s)", result.returncode)
 
 
 def record_publication(path: Path) -> None:
