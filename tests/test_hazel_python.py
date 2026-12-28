@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import pwd
 import signal
 import sqlite3
 import subprocess
@@ -387,12 +388,32 @@ else:
         self.assertTrue((legacy_lock / "pid").exists())
         self.assertIn("Legacy lock exists", result.stderr)
 
+    def test_wrapper_rejects_input_when_openai_credentials_unavailable(self):
+        source = self.root / "scan.pdf"
+        source.write_bytes(b"%PDF-1.4 offline")
+        self.env.pop("OPENAI_API_KEY")
+        self.fake("security", "sys.exit(44)")
+        self.fake("op", "sys.exit(9)")
+        result = self.run_new("pdf-with-openai", source, kind="wrapper")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("OPENAI_API_KEY is not set", result.stderr)
+        self.assertEqual(self.rows("pdf-with-openai"), [])
+        self.assertTrue(source.exists())
+        result = self.run_new("pdf-with-openai", source, kind="wrapper", env={"AI_PROVIDER": "copilot"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.rows("pdf-with-openai")), 1)
+
     def test_queue_failures_interruption_status_and_explicit_retry(self):
         source = self.root / "raw.txt"
         source.write_text("raw")
+        self.fake("osascript", "")
         self.assertEqual(self.run_new("guitar-tabs", source, kind="wrapper").returncode, 0)
         result = self.run_new("guitar-tabs", kind="worker")
         self.assertEqual(result.returncode, 1)
+        notices = [c for c in json_stream((self.root / "trace.jsonl").read_text()) if c[0] == "osascript"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("1 job(s) failed", notices[0][-2])
+        self.assertEqual(notices[0][-1], "Hazel guitar-tabs failed")
         row = self.rows()[0]
         self.assertEqual(row["status"], "failed")
         self.assertEqual(row["attempts"], 1)
@@ -610,6 +631,24 @@ print('offline-op-key')
             with self.assertRaisesRegex(runtime.AutomationError, "OPENAI_API_KEY is not set"):
                 ai.Client(log).credentials()
 
+    def test_credential_lookup_failures_log_reason_without_secret(self):
+        self.env.pop("OPENAI_API_KEY")
+        self.fake("security", """
+sys.stdout.write('offline-partial-secret')
+sys.stderr.write('security: SecKeychainSearchCopyNext: The specified item\\ncould not be found.\\n')
+sys.exit(44)
+""")
+        self.fake("op", "sys.exit(9)")
+        log = logging.getLogger("offline-auth-diagnostics")
+        with self.isolated(), self.assertLogs(log, "WARNING") as captured:
+            with self.assertRaises(runtime.AutomationError):
+                ai.Client(log).credentials()
+        output = "\n".join(captured.output)
+        self.assertIn("security op-service-token-openai-api exit 44: security: "
+                      "SecKeychainSearchCopyNext: The specified item could not be found.", output)
+        self.assertIn("security openai-api-key exit 44", output)
+        self.assertNotIn("offline-partial-secret", output)
+
     def test_credentials_never_use_interactive_1password(self):
         self.fake("security", """
 if sys.argv[-1] == 'op-service-token-openai-api':
@@ -646,6 +685,9 @@ sys.exit(int(os.environ.get('OFFLINE_OP_STATUS', '0')))
         ]
         base = dict(self.env)
         base.pop("OPENAI_API_KEY")
+        # Hazel exports USER=root; lookups must still use the real account.
+        base["USER"] = "root"
+        account = pwd.getpwuid(os.getuid()).pw_name
         trace = self.root / "trace.jsonl"
         for backend in ("python", "shell"):
             for name, environment, op_called, succeeds, token_lookup in cases:
@@ -683,6 +725,8 @@ sys.exit(int(os.environ.get('OFFLINE_OP_STATUS', '0')))
                             self.assertIn("skipping interactive 1Password", result.stderr)
                     calls = json_stream(trace.read_text())
                     self.assertEqual(any(c[0] == "op" for c in calls), op_called)
+                    lookups = [c for c in calls if c[0] == "security"]
+                    self.assertTrue(all(c[c.index("-a") + 1] == account for c in lookups), lookups)
                     self.assertEqual(
                         any(c[0] == "security" and c[-1] == "op-service-token-openai-api"
                             for c in calls),

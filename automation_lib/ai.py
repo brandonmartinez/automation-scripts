@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import pwd
 import re
 import tempfile
 import time
@@ -56,6 +57,15 @@ def normalized_request(payload: dict) -> dict:
     return body
 
 
+def keychain_account() -> str:
+    # Hazel launches scripts with USER=root while running as the login user, so
+    # the Keychain account must come from the real uid, not the environment.
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return os.environ.get("USER") or getpass.getuser()
+
+
 class Client:
     def __init__(self, log: logging.Logger):
         self.log = log
@@ -69,14 +79,14 @@ class Client:
         if key:
             self.key = key
             return key
-        user = os.environ.get("USER") or getpass.getuser()
+        user = keychain_account()
         environment = os.environ.copy()
+        token_failure = ""
         if optional_tool("op"):
             if not environment.get("OP_SERVICE_ACCOUNT_TOKEN") and optional_tool("security") and user:
-                result = run(["security", "find-generic-password", "-w", "-a", user,
-                              "-s", "op-service-token-openai-api"], check=False)
-                if result.returncode == 0 and result.stdout.strip():
-                    environment["OP_SERVICE_ACCOUNT_TOKEN"] = result.stdout.rstrip("\n")
+                token, token_failure = self._keychain(user, "op-service-token-openai-api")
+                if token:
+                    environment["OP_SERVICE_ACCOUNT_TOKEN"] = token
             if environment.get("OP_SERVICE_ACCOUNT_TOKEN", "").strip():
                 result = run(
                     ["op", "read", f"op://{os.environ.get('OP_KEY_NAME') or 'cli/openai-api'}/credential"],
@@ -85,27 +95,42 @@ class Client:
                 if result.returncode == 0 and result.stdout.strip():
                     self.key = result.stdout.rstrip("\n")
                     return self.key
-                self.log.warning("Service-account op read failed; trying Keychain fallback for OPENAI_API_KEY")
+                self.log.warning(
+                    "Service-account op read failed (exit %s: %s); trying Keychain fallback for OPENAI_API_KEY",
+                    result.returncode, " ".join(result.stderr.split())[:200] or "no stderr",
+                )
             else:
                 self.log.warning(
                     "OP_SERVICE_ACCOUNT_TOKEN is unavailable from the environment or Keychain "
                     "service op-service-token-openai-api; skipping interactive 1Password "
-                    "authentication and trying Keychain fallback for OPENAI_API_KEY"
+                    "authentication and trying Keychain fallback for OPENAI_API_KEY%s",
+                    f" ({token_failure})" if token_failure else "",
                 )
         else:
             self.log.warning("op CLI not found; trying Keychain fallback for OPENAI_API_KEY")
         if optional_tool("security") and user:
-            result = run(["security", "find-generic-password", "-w", "-a", user,
-                          "-s", "openai-api-key"], check=False)
-            if result.returncode == 0 and result.stdout.strip():
-                self.key = result.stdout.rstrip("\n")
+            key, key_failure = self._keychain(user, "openai-api-key")
+            if key:
+                self.key = key
                 return self.key
+            self.log.warning("Keychain fallback for OPENAI_API_KEY unavailable (%s)", key_failure)
         raise AutomationError(
             "OPENAI_API_KEY is not set; configure OP_SERVICE_ACCOUNT_TOKEN in the caller's "
             "environment or Keychain service op-service-token-openai-api, or supply an API "
             "key through the environment or Keychain service openai-api-key. "
             "Interactive 1Password authentication is disabled."
         )
+
+    @staticmethod
+    def _keychain(user: str, service: str) -> tuple[str | None, str]:
+        result = run(["security", "find-generic-password", "-w", "-a", user, "-s", service], check=False)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.rstrip("\n"), ""
+        # stdout may hold a partial secret; only the exit status and stderr are diagnosable.
+        detail = " ".join(result.stderr.split())[:200] or "no stderr"
+        if result.returncode == 0:
+            detail = "empty value"
+        return None, f"security {service} exit {result.returncode}: {detail}"
 
     def chat(self, payload: dict, *, provider: bool = False) -> str:
         if provider:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -231,9 +232,23 @@ class Queue:
         return [dict(row) for row in self.db.execute("SELECT * FROM jobs ORDER BY created,id")]
 
 
+def preflight(family: str, log: logging.Logger) -> None:
+    # Hazel moves the input once this wrapper exits 0, so configuration errors
+    # that would fail every job must surface here, before a job is accepted.
+    if family == "pdf-with-openai" and (os.environ.get("AI_PROVIDER") or "openai") != "openai":
+        return
+    from .ai import Client
+    try:
+        Client(log).credentials()
+    except AutomationError as exc:
+        log.error("Rejected %s input before queueing; source left in place: %s", family, exc)
+        raise
+
+
 def enqueue(family: str, source: str) -> int:
     paths = QueuePaths(family, Path.home())
     paths.guard_legacy()
+    preflight(family, logger(f"hazel-organize-{family}-wrapper", worker=True))
     # Hazel retries nonzero actions. Serialize acceptance through handoff so a
     # failed/killed wrapper can reuse its durable job instead of copying it again.
     with lock(Path(f"{paths.legacy}.python-enqueue.lock")):
@@ -320,9 +335,23 @@ def work(family: str) -> int:
                 except BaseException as exc:
                     queue.finish(row["row_id"], f"Interrupted: {type(exc).__name__}; inspect partial output before retry")
                     raise
+            if failures:
+                notify_failures(family, failures, log)
             return 1 if failures else 0
         finally:
             queue.close()
+
+
+def notify_failures(family: str, count: int, log: logging.Logger) -> None:
+    from .runtime import optional_tool, run
+    if not optional_tool("osascript"):
+        return
+    message = (f"{count} job(s) failed; inputs retained. Inspect with "
+               f"'hazel-python.py status {family}', then 'retry'.")
+    result = run(["osascript", "-e", "on run {m, t}", "-e", "display notification m with title t",
+                  "-e", "end", message, f"Hazel {family} failed"], check=False)
+    if result.returncode:
+        log.warning("Failure notification could not be shown (exit %s)", result.returncode)
 
 
 def record_publication(path: Path) -> None:

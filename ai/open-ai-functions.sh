@@ -19,10 +19,11 @@ fi
 ensure_openai_key() {
     [[ -n "${OPENAI_API_KEY:-}" ]] && return 0
 
-    # Some headless contexts may not have $USER; derive it
-    local user_name="${USER:-}"
-    [[ -z "$user_name" ]] && user_name=$(id -un 2>/dev/null || printf '')
-    [[ -z "$user_name" ]] && user_name=""
+    # Hazel launches scripts with USER=root while running as the login user, so
+    # the Keychain account must come from the real uid, not the environment.
+    local user_name
+    user_name=$(/usr/bin/id -un 2>/dev/null || id -un 2>/dev/null || printf '')
+    [[ -z "$user_name" ]] && user_name="${USER:-}"
 
     local key_name="${OP_KEY_NAME:-cli/openai-api}"
 
