@@ -232,9 +232,23 @@ class Queue:
         return [dict(row) for row in self.db.execute("SELECT * FROM jobs ORDER BY created,id")]
 
 
+def preflight(family: str, log: logging.Logger) -> None:
+    # Hazel moves the input once this wrapper exits 0, so configuration errors
+    # that would fail every job must surface here, before a job is accepted.
+    if family == "pdf-with-openai" and (os.environ.get("AI_PROVIDER") or "openai") != "openai":
+        return
+    from .ai import Client
+    try:
+        Client(log).credentials()
+    except AutomationError as exc:
+        log.error("Rejected %s input before queueing; source left in place: %s", family, exc)
+        raise
+
+
 def enqueue(family: str, source: str) -> int:
     paths = QueuePaths(family, Path.home())
     paths.guard_legacy()
+    preflight(family, logger(f"hazel-organize-{family}-wrapper", worker=True))
     # Hazel retries nonzero actions. Serialize acceptance through handoff so a
     # failed/killed wrapper can reuse its durable job instead of copying it again.
     with lock(Path(f"{paths.legacy}.python-enqueue.lock")):

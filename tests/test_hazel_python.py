@@ -388,6 +388,21 @@ else:
         self.assertTrue((legacy_lock / "pid").exists())
         self.assertIn("Legacy lock exists", result.stderr)
 
+    def test_wrapper_rejects_input_when_openai_credentials_unavailable(self):
+        source = self.root / "scan.pdf"
+        source.write_bytes(b"%PDF-1.4 offline")
+        self.env.pop("OPENAI_API_KEY")
+        self.fake("security", "sys.exit(44)")
+        self.fake("op", "sys.exit(9)")
+        result = self.run_new("pdf-with-openai", source, kind="wrapper")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("OPENAI_API_KEY is not set", result.stderr)
+        self.assertEqual(self.rows("pdf-with-openai"), [])
+        self.assertTrue(source.exists())
+        result = self.run_new("pdf-with-openai", source, kind="wrapper", env={"AI_PROVIDER": "copilot"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.rows("pdf-with-openai")), 1)
+
     def test_queue_failures_interruption_status_and_explicit_retry(self):
         source = self.root / "raw.txt"
         source.write_text("raw")
